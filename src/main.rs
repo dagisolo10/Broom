@@ -4,6 +4,12 @@ use std::{
     path::PathBuf,
 };
 
+#[derive(Debug)]
+struct Directory {
+    size: u64,
+    path: PathBuf,
+}
+
 const ARTIFACTS: &[&str] = &["target", "node_modules"];
 
 fn main() -> Result<(), String> {
@@ -25,29 +31,63 @@ fn main() -> Result<(), String> {
 
     println!("PATH {:?}\n", &path);
 
-    let arts = walk(path);
-    let arts: Vec<PathBuf> = arts.iter().map(|art| art.path()).collect();
+    let artifacts = walk(path).map_err(|err| err.to_string())?;
 
-    println!("ARTIFACTS: {arts:#?}");
+    for art in artifacts {
+        let (label, size) = to_label(art.size);
+
+        println!("{:?}: {:?}", art.path, format!("{:.2} {}", size, label))
+    }
 
     Ok(())
 }
 
-fn walk(path: PathBuf) -> Vec<DirEntry> {
-    let mut artifacts: Vec<DirEntry> = vec![];
+fn to_label(bytes: u64) -> (&'static str, f64) {
+    match bytes {
+        0..=999 => ("B", bytes as f64),
+        1_000..=999_999 => ("KB", bytes as f64 / 1_000.0),
+        1_000_000..=999_999_999 => ("MB", bytes as f64 / 1_000_000.0),
+        1_000_000_000..=999_999_999_999 => ("GB", bytes as f64 / 1_000_000_000.0),
+        _ => ("TB", bytes as f64 / 1_000_000_000_000.0),
+    }
+}
 
-    let Ok(directory) = read_dir(path) else {
-        return artifacts;
-    };
+fn dir_size(path: &PathBuf) -> Result<u64, std::io::Error> {
+    let mut total = 0;
 
-    let entries: Vec<DirEntry> = directory
-        .filter_map(|entry| match entry {
-            Err(_) => None,
-            Ok(entry) => Some(entry),
-        })
-        .collect();
+    let directory = read_dir(path)?;
 
-    for entry in entries {
+    for entry in directory {
+        let Ok(entry) = entry else {
+            continue;
+        };
+
+        total += entry_size(&entry)?;
+    }
+
+    Ok(total)
+}
+
+fn entry_size(entry: &DirEntry) -> Result<u64, std::io::Error> {
+    let file_type = entry.file_type()?;
+
+    if file_type.is_dir() {
+        dir_size(&entry.path())
+    } else {
+        Ok(entry.metadata()?.len())
+    }
+}
+
+fn walk(path: PathBuf) -> Result<Vec<Directory>, std::io::Error> {
+    let mut artifacts: Vec<Directory> = vec![];
+
+    let directory = read_dir(path)?;
+
+    for entry in directory {
+        let Ok(entry) = entry else {
+            continue;
+        };
+
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -62,13 +102,23 @@ fn walk(path: PathBuf) -> Vec<DirEntry> {
         let is_art = ARTIFACTS.contains(&file_name.as_str());
 
         if is_art {
-            artifacts.push(entry);
+            let Ok(size) = dir_size(&entry.path()) else {
+                continue;
+            };
+
+            artifacts.push(Directory {
+                size,
+                path: entry.path(),
+            });
         }
 
         if file_type.is_dir() && !is_art {
-            artifacts.extend(walk(path));
+            let arts = walk(path).map_err(|err| err)?;
+            artifacts.extend(arts);
         }
     }
 
-    artifacts
+    artifacts.sort_by_key(|dir| std::cmp::Reverse(dir.size));
+
+    Ok(artifacts)
 }
