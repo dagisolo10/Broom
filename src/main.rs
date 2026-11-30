@@ -1,6 +1,6 @@
 use std::{
     env,
-    fs::{DirEntry, read_dir},
+    fs::{DirEntry, read_dir, remove_dir},
     path::PathBuf,
 };
 
@@ -29,15 +29,32 @@ fn main() -> Result<(), String> {
         }
     };
 
+    let confirmed = match args.next() {
+        None => false,
+        Some(arg) => arg.as_str() == "d",
+    };
+
     println!("PATH {:?}\n", &path);
 
     let artifacts = walk(path).map_err(|err| err.to_string())?;
 
-    for art in artifacts {
-        let (label, size) = to_label(art.size);
+    let mut deleted: Vec<Directory> = vec![];
 
-        println!("{:?}: {:?}", art.path, format!("{:.2} {}", size, label))
+    for art in artifacts {
+        // let (label, size) = to_label(art.size);
+        // println!("{:?}: {:?}", art.path, format!("{:.2} {}", size, label));
+
+        if confirmed {
+            match remove_dir(&art.path) {
+                Err(_) => continue,
+                Ok(_) => deleted.push(art),
+            }
+        }
     }
+
+    let (label, total_size) = to_label(deleted.iter().map(|dir| dir.size).sum());
+
+    println!("Deleted {} folders and {total_size} {label}", deleted.len());
 
     Ok(())
 }
