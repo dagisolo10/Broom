@@ -1,4 +1,10 @@
-use std::{env, fs, path::PathBuf};
+use std::{
+    env,
+    fs::{DirEntry, read_dir},
+    path::PathBuf,
+};
+
+const ARTIFACTS: &[&str] = &["target", "node_modules"];
 
 fn main() -> Result<(), String> {
     let mut args = env::args();
@@ -17,20 +23,52 @@ fn main() -> Result<(), String> {
         }
     };
 
-    println!("path {:?}", &path);
+    println!("PATH {:?}\n", &path);
 
-    let directory = fs::read_dir(path).map_err(|err| format!("{err}"))?;
+    let arts = walk(path);
+    let arts: Vec<PathBuf> = arts.iter().map(|art| art.path()).collect();
 
-    let entries: Vec<String> = directory
+    println!("ARTIFACTS: {arts:#?}");
+
+    Ok(())
+}
+
+fn walk(path: PathBuf) -> Vec<DirEntry> {
+    let mut artifacts: Vec<DirEntry> = vec![];
+
+    let Ok(directory) = read_dir(path) else {
+        return artifacts;
+    };
+
+    let entries: Vec<DirEntry> = directory
         .filter_map(|entry| match entry {
             Err(_) => None,
-            Ok(entry) => Some(entry.file_name().to_string_lossy().to_string()),
+            Ok(entry) => Some(entry),
         })
         .collect();
 
-    for file_name in entries {
-        println!("{:?}", file_name);
+    for entry in entries {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+
+        if !file_type.is_dir() {
+            continue;
+        }
+
+        let path = entry.path();
+
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let is_art = ARTIFACTS.contains(&file_name.as_str());
+
+        if is_art {
+            artifacts.push(entry);
+        }
+
+        if file_type.is_dir() && !is_art {
+            artifacts.extend(walk(path));
+        }
     }
 
-    Ok(())
+    artifacts
 }
