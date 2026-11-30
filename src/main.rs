@@ -1,8 +1,10 @@
 use std::{
     env,
-    fs::{DirEntry, read_dir, remove_dir},
+    fs::{self, DirEntry, read_dir},
     path::PathBuf,
 };
+
+use dialoguer::{Confirm, MultiSelect};
 
 #[derive(Debug)]
 struct Directory {
@@ -12,49 +14,113 @@ struct Directory {
 
 const ARTIFACTS: &[&str] = &["target", "node_modules"];
 
-fn main() -> Result<(), String> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args();
 
-    args.next(); // skip the path
+    args.next(); // Skip executable name
 
-    let path: PathBuf = match args.next() {
+    let path = match args.next() {
         Some(arg) => PathBuf::from(arg),
-        None => {
-            let Ok(home) = env::current_dir() else {
-                return Err(format!(
-                    "Invalid current directory. Please choose a valid directory"
-                ));
-            };
-            home
-        }
+        None => env::current_dir()?,
     };
 
-    let confirmed = match args.next() {
-        None => false,
-        Some(arg) => arg.as_str() == "d",
-    };
+    println!("Scanning: {}\n", path.display());
 
-    println!("PATH {:?}\n", &path);
+    let artifacts = walk(path)?;
 
-    let artifacts = walk(path).map_err(|err| err.to_string())?;
+    if artifacts.is_empty() {
+        println!("No artifacts found.");
+        return Ok(());
+    }
 
-    let mut deleted: Vec<Directory> = vec![];
+    let total_artifacts = artifacts.len();
+    let total_size: u64 = artifacts.iter().map(|art| art.size).sum();
+    let (label, size) = to_label(total_size);
 
-    for art in artifacts {
-        // let (label, size) = to_label(art.size);
-        // println!("{:?}: {:?}", art.path, format!("{:.2} {}", size, label));
+    println!("Found {total_artifacts} artifacts.");
+    println!("Total storage: {size:.2} {label}");
+    println!();
 
-        if confirmed {
-            match remove_dir(&art.path) {
-                Err(_) => continue,
-                Ok(_) => deleted.push(art),
+    let items: Vec<String> = artifacts
+        .iter()
+        .map(|art| {
+            let (label, size) = to_label(art.size);
+            format!("{size:.2} {label}  {}", art.path.display())
+        })
+        .collect();
+
+    let selected = MultiSelect::new()
+        .with_prompt("Select artifacts to delete")
+        .items(&items)
+        .report(false)
+        .interact()?;
+
+    if selected.is_empty() {
+        println!("No artifacts selected.");
+        return Ok(());
+    }
+
+    println!("\nSelected artifacts:\n");
+
+    let selected_size: u64 = selected
+        .iter()
+        .map(|&index| {
+            let art = &artifacts[index];
+            let (label, size) = to_label(art.size);
+
+            println!(
+                "  {:>2}. {} ({:.2} {})",
+                index + 1,
+                art.path.display(),
+                size,
+                label
+            );
+
+            art.size
+        })
+        .sum();
+
+    let (label, size) = to_label(selected_size);
+
+    println!(
+        "\nSelected: {} folders ({:.2} {})",
+        selected.len(),
+        size,
+        label
+    );
+
+    let confirmed = Confirm::new()
+        .with_prompt("Are you sure you want to delete these artifacts?")
+        .default(false)
+        .interact()?;
+
+    if !confirmed {
+        println!("Deletion cancelled.");
+        return Ok(());
+    }
+
+    let mut deleted = Vec::new();
+
+    for index in selected {
+        let art = &artifacts[index];
+
+        match fs::remove_dir_all(&art.path) {
+            Ok(_) => deleted.push(art),
+            Err(err) => {
+                eprintln!("Failed to delete {}: {}", art.path.display(), err);
             }
         }
     }
 
-    let (label, total_size) = to_label(deleted.iter().map(|dir| dir.size).sum());
+    let deleted_size: u64 = deleted.iter().map(|dir| dir.size).sum();
+    let (label, size) = to_label(deleted_size);
 
-    println!("Deleted {} folders and {total_size} {label}", deleted.len());
+    println!(
+        "\nDeleted {} folders and {:.2} {}",
+        deleted.len(),
+        size,
+        label
+    );
 
     Ok(())
 }
@@ -119,18 +185,13 @@ fn walk(path: PathBuf) -> Result<Vec<Directory>, std::io::Error> {
         let is_art = ARTIFACTS.contains(&file_name.as_str());
 
         if is_art {
-            let Ok(size) = dir_size(&entry.path()) else {
+            let Ok(size) = dir_size(&path) else {
                 continue;
             };
 
-            artifacts.push(Directory {
-                size,
-                path: entry.path(),
-            });
-        }
-
-        if file_type.is_dir() && !is_art {
-            let arts = walk(path).map_err(|err| err)?;
+            artifacts.push(Directory { size, path });
+        } else {
+            let arts = walk(path)?;
             artifacts.extend(arts);
         }
     }
