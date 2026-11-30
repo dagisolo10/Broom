@@ -19,14 +19,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     args.next(); // Skip executable name
 
+    let first_arg = args.next();
+
+    if matches!(first_arg.as_deref(), Some("-h" | "--help")) {
+        help();
+        return Ok(());
+    }
+
     let path = match args.next() {
         Some(arg) => PathBuf::from(arg),
         None => env::current_dir()?,
     };
 
+    let skipped_dirs: Vec<String> = match args.next().as_deref() {
+        Some("-s") => args
+            .next()
+            .unwrap_or_default()
+            .split('|')
+            .map(String::from)
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    println!("Skipped directories: {:?}", &skipped_dirs);
+
     println!("Scanning: {}\n", path.display());
 
-    let artifacts = walk(path)?;
+    let artifacts = walk(path, &skipped_dirs)?;
 
     if artifacts.is_empty() {
         println!("No artifacts found.");
@@ -125,6 +144,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn help() {
+    println!(
+        "
+Broom - Find and clean build artifacts
+
+USAGE:
+    broom [PATH] [OPTIONS]
+
+ARGUMENTS:
+    [PATH]              Directory to scan (defaults to current directory)
+
+OPTIONS:
+    -s <DIRS>           Skip directories, separated by '|'
+    -h, --help          Display this help message
+
+EXAMPLES:
+    broom                                           Scan current working directory
+    broom ~/Projects                                Scan ~/Projects
+    broom ~/Projects -s \"project-1|project-2\"       Skip specified directories
+    broom --help                                    Display this help message
+
+SUPPORTED ARTIFACTS:
+    target              Rust build artifacts
+    node_modules        JavaScript/TypeScript dependencies
+"
+    );
+}
+
 fn to_label(bytes: u64) -> (&'static str, f64) {
     match bytes {
         0..=999 => ("B", bytes as f64),
@@ -161,7 +208,7 @@ fn entry_size(entry: &DirEntry) -> Result<u64, std::io::Error> {
     }
 }
 
-fn walk(path: PathBuf) -> Result<Vec<Directory>, std::io::Error> {
+fn walk(path: PathBuf, skipped_dirs: &Vec<String>) -> Result<Vec<Directory>, std::io::Error> {
     let mut artifacts: Vec<Directory> = vec![];
 
     let directory = read_dir(path)?;
@@ -184,6 +231,10 @@ fn walk(path: PathBuf) -> Result<Vec<Directory>, std::io::Error> {
         let file_name = entry.file_name().to_string_lossy().to_string();
         let is_art = ARTIFACTS.contains(&file_name.as_str());
 
+        if skipped_dirs.contains(&file_name) {
+            continue;
+        }
+
         if is_art {
             let Ok(size) = dir_size(&path) else {
                 continue;
@@ -191,7 +242,7 @@ fn walk(path: PathBuf) -> Result<Vec<Directory>, std::io::Error> {
 
             artifacts.push(Directory { size, path });
         } else {
-            let arts = walk(path)?;
+            let arts = walk(path, skipped_dirs)?;
             artifacts.extend(arts);
         }
     }
